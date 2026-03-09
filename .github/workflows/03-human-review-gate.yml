@@ -1,0 +1,176 @@
+###############################################################################
+# Workflow: 03-human-review-gate.yml
+#
+# Purpose (POC demonstration — PRIMARY COMPLIANCE CONTROL):
+#   Acts as a required status check that BLOCKS merging a pull request until
+#   at least one non-bot human has submitted an approving review.
+#
+#   This is the core technical control that ensures compliance with the policy:
+#   "We must continue to require at least 1 human approval even after an
+#    approval from github-actions[bot]."
+#
+# How it works:
+#   1. Triggered whenever a PR review is submitted or a PR is synchronized.
+#   2. Queries the GitHub API for all approving reviews on the PR.
+#   3. Filters out reviews from known bot accounts (github-actions[bot], etc.).
+#   4. If at least one human approving review is found → job PASSES ✅
+#   5. If no human approving review is found → job FAILS ❌ (blocks merge)
+#
+# Configuration as a required status check:
+#   This workflow's job (`human-review-gate`) must be added as a required
+#   status check in branch protection rules / rulesets for `main`:
+#
+#     Repository → Settings → Branches → main →
+#       Required status checks → Add: "human-review-gate"
+#
+# Required workflow permission:
+#   pull-requests: read  (to read reviews)
+###############################################################################
+name: "03 · Human Review Gate"
+
+on:
+  # Re-run when a review is submitted (approval or dismissal).
+  pull_request_review:
+    types:
+      - submitted
+      - dismissed
+
+  # Re-run when new commits are pushed (stale approvals should not be trusted).
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+    branches:
+      - main
+
+# Minimal permissions — read-only access to PR data.
+permissions:
+  contents: read
+  pull-requests: read
+  # statuses: write is not needed — job status IS the status check result.
+
+jobs:
+  human-review-gate:
+    name: human-review-gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check for human approving review
+        id: check_human_approval
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.review.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          echo "================================================="
+          echo " Human Review Gate — Compliance Check"
+          echo "================================================="
+          echo "Repository : ${REPO}"
+          echo "PR Number  : ${PR_NUMBER}"
+          echo ""
+
+          #######################################################################
+          # Fetch all reviews for this PR via the GitHub REST API.
+          #######################################################################
+          REVIEWS=$(gh api \
+            "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+            --jq '.[]')
+
+          if [[ -z "$REVIEWS" ]]; then
+            echo "❌ No reviews found on this PR."
+            echo ""
+            echo "STATUS: FAILED — Merge is blocked."
+            echo "ACTION REQUIRED: A human reviewer must approve this PR."
+            exit 1
+          fi
+
+          #######################################################################
+          # Known bot account patterns to exclude from human review check.
+          # Add additional bot login names as needed.
+          #######################################################################
+          BOT_PATTERNS=(
+            "github-actions\[bot\]"
+            "dependabot\[bot\]"
+            "renovate\[bot\]"
+            "copilot\[bot\]"
+            ".*\[bot\]"        # Generic bot pattern — catches all GitHub App bots
+          )
+
+          echo "Fetching approving reviews..."
+          echo ""
+
+          #######################################################################
+          # Build a regex pattern for all known bots.
+          #######################################################################
+          BOT_REGEX=$(IFS='|'; echo "${BOT_PATTERNS[*]}")
+
+          #######################################################################
+          # Find all APPROVED reviews from non-bot users.
+          #######################################################################
+          HUMAN_APPROVALS=$(gh api \
+            "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+            --jq "[
+              .[] |
+              select(.state == \"APPROVED\") |
+              select(.user.login | test(\"${BOT_REGEX}\"; \"i\") | not) |
+              select(.user.type != \"Bot\")
+            ] | length")
+
+          ALL_APPROVALS=$(gh api \
+            "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+            --jq '[.[] | select(.state == "APPROVED")] | length')
+
+          BOT_APPROVALS=$((ALL_APPROVALS - HUMAN_APPROVALS))
+
+          echo "Total approving reviews : ${ALL_APPROVALS}"
+          echo "Bot approvals           : ${BOT_APPROVALS}"
+          echo "Human approvals         : ${HUMAN_APPROVALS}"
+          echo ""
+
+          #######################################################################
+          # List human approvers for the audit trail.
+          #######################################################################
+          if [[ "$HUMAN_APPROVALS" -gt 0 ]]; then
+            echo "Human approvers:"
+            gh api \
+              "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+              --jq "
+                .[] |
+                select(.state == \"APPROVED\") |
+                select(.user.login | test(\"${BOT_REGEX}\"; \"i\") | not) |
+                select(.user.type != \"Bot\") |
+                \"  ✅ \" + .user.login + \" (\" + .submitted_at + \")\"
+              "
+            echo ""
+          fi
+
+          #######################################################################
+          # Gate decision.
+          #######################################################################
+          if [[ "$HUMAN_APPROVALS" -ge 1 ]]; then
+            echo "================================================="
+            echo "✅ STATUS: PASSED"
+            echo "   At least 1 human approval found."
+            echo "   This PR satisfies the human review requirement."
+            echo "================================================="
+            exit 0
+          else
+            echo "================================================="
+            echo "❌ STATUS: FAILED — Merge is BLOCKED"
+            echo ""
+            echo "   No human approving review found on this PR."
+            if [[ "$BOT_APPROVALS" -gt 0 ]]; then
+              echo ""
+              echo "   Bot approval(s) were found, but bot approvals"
+              echo "   do NOT satisfy the human review requirement."
+            fi
+            echo ""
+            echo "   ACTION REQUIRED:"
+            echo "   A human reviewer must approve this pull request"
+            echo "   before it can be merged."
+            echo "================================================="
+            exit 1
+          fi

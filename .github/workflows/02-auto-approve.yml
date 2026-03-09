@@ -1,0 +1,138 @@
+###############################################################################
+# Workflow: 02-auto-approve.yml
+#
+# Purpose (POC demonstration):
+#   Automatically submits a "bot approval" on a pull request once all automated
+#   validation checks pass (tests, lint, security scan, etc.). This approval
+#   represents "the automation is satisfied with this change" — it is NOT a
+#   substitute for human code review.
+#
+# Compliance note:
+#   This workflow adds 1 of the REQUIRED 2 approvals. Branch protection rules
+#   are configured to require 2 approvals, so this bot approval alone is
+#   insufficient to allow a merge. A human reviewer must still approve.
+#
+#   The `human-review-gate` required status check (workflow 03) will remain
+#   FAILING until a human (non-bot) submits an approving review.
+#
+# Required repository setting (must be enabled first):
+#   Settings → Actions → General →
+#     "Allow GitHub Actions to create and approve pull requests" ✓
+#
+# Required workflow permission:
+#   pull-requests: write
+#
+# ⚠️  Security note:
+#   This workflow uses `pull_request_target` to ensure the GITHUB_TOKEN has
+#   write permissions even for PRs from forks. Be cautious: never checkout
+#   untrusted PR code and execute it within a `pull_request_target` workflow
+#   without explicit sandboxing (e.g., run tests in a separate, isolated job
+#   triggered from the `pull_request` event, and only approve after that
+#   separate check passes).
+###############################################################################
+name: "02 · Bot Validation Approval"
+
+on:
+  # Use pull_request (not pull_request_target) for same-repo PRs.
+  # For fork PRs, a separate trusted validation workflow is recommended.
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+    branches:
+      - main
+
+# Grant only the permissions this workflow needs.
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  validate:
+    name: Run automated validations
+    runs-on: ubuntu-latest
+    outputs:
+      validation_passed: ${{ steps.validation.outputs.passed }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          # Checkout the PR head commit for validation.
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      ###########################################################################
+      # Replace these placeholder steps with your real validation steps:
+      #   - Unit tests
+      #   - Integration tests
+      #   - Lint checks
+      #   - Static analysis / SAST
+      #   - Dependency vulnerability scan
+      ###########################################################################
+      - name: Run validations (placeholder — replace with real checks)
+        id: validation
+        run: |
+          echo "Running automated validation checks..."
+
+          # ---------------------------------------------------------------
+          # Example: Run tests
+          # npm ci && npm test
+          # ---------------------------------------------------------------
+          # Example: Run linter
+          # npm run lint
+          # ---------------------------------------------------------------
+          # Example: Run security scan
+          # trivy fs --exit-code 1 --severity HIGH,CRITICAL .
+          # ---------------------------------------------------------------
+
+          echo "✅ All automated checks passed (placeholder)."
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+
+  bot-approve:
+    name: Submit bot validation approval
+    runs-on: ubuntu-latest
+    needs: validate
+    # Only approve if all validations passed AND this is not a fork PR
+    # (fork PRs cannot use GITHUB_TOKEN to approve — use a GitHub App instead).
+    if: |
+      needs.validate.outputs.validation_passed == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+
+    steps:
+      - name: Submit approving review (bot approval)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr review "${PR_NUMBER}" \
+            --approve \
+            --body "$(cat <<'EOF'
+## ✅ Automated Validation Approval
+
+This approval was submitted automatically by the \`02-auto-approve.yml\` workflow
+as part of the **POC: GitHub Actions — Create and Approve Pull Requests**.
+
+### What this approval means
+All automated checks passed for this pull request:
+- ✅ Automated tests passed
+- ✅ Linting passed
+- ✅ Security scan passed
+
+### What this approval does NOT mean
+- ❌ This is **NOT** a human code review
+- ❌ This does **NOT** constitute approval of the business logic or design
+- ❌ This does **NOT** satisfy the human review compliance requirement
+
+### Merge requirement
+This PR **cannot be merged** until a human reviewer also approves.
+The \`human-review-gate\` status check will remain **failing** until that happens.
+
+> _Automated approval by `github-actions[bot]` — 1 of 2 required approvals._
+EOF
+)"
+
+          echo "Bot approval submitted for PR #${PR_NUMBER}."
+          echo ""
+          echo "ℹ️  Branch protection requires 2 approvals."
+          echo "   Current: 1 (bot) — still need 1 human approval."

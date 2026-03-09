@@ -1,0 +1,43 @@
+# CODEOWNERS
+#
+# Purpose: Defines required human reviewers for different parts of the codebase.
+# When "Require review from Code Owners" is enabled in branch protection rules,
+# at least one member of the assigned team must approve before merging.
+#
+# Bot accounts (github-actions[bot], dependabot[bot], etc.) cannot be listed
+# as code owners and therefore cannot satisfy this requirement.
+#
+# Documentation: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+#
+# Syntax:
+#   <pattern>   @<owner-or-team> [@<additional-owner>...]
+#
+# Note: Replace "my-org/engineering-leads" and other team slugs with real
+# team names from your GitHub organization before enabling this file.
+
+# -----------------------------------------------------------------------
+# Default owners — applies to all files not matched by a more specific rule.
+# -----------------------------------------------------------------------
+*                               @my-org/engineering-leads
+
+# -----------------------------------------------------------------------
+# GitHub Actions workflows — DevOps team must review all workflow changes.
+# This prevents a workflow from being modified to bypass the human review
+# gate without the DevOps team's knowledge.
+# -----------------------------------------------------------------------
+.github/                        @my-org/devops-team
+
+# -----------------------------------------------------------------------
+# Infrastructure as Code — infrastructure team required for Terraform/IaC.
+# -----------------------------------------------------------------------
+*.tf                            @my-org/infra-team
+*.tfvars                        @my-org/infra-team
+terraform/                      @my-org/infra-team
+
+# -----------------------------------------------------------------------
+# Security-sensitive files — security team must review.
+# -----------------------------------------------------------------------
+**/auth/                        @my-org/security-team
+**/secrets/                     @my-org/security-team
+*.pem                           @my-org/security-team
+*.key                           @my-org/security-team

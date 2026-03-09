@@ -1,0 +1,117 @@
+###############################################################################
+# Workflow: 01-create-pr.yml
+#
+# Purpose (POC demonstration):
+#   Automatically creates a pull request targeting `main` when a push is made
+#   to any `feature/*` branch. This demonstrates the "create PR" capability
+#   unlocked by the enterprise setting:
+#     "Allow GitHub Actions to create and approve pull requests"
+#
+# Compliance note:
+#   Creating a PR does NOT bypass branch protection rules. The PR still
+#   requires all configured approvals (including at least 1 human) before
+#   it can be merged.
+#
+# Required repository setting (must be enabled first):
+#   Settings → Actions → General →
+#     "Allow GitHub Actions to create and approve pull requests" ✓
+#
+# Required workflow permission:
+#   pull-requests: write
+###############################################################################
+name: "01 · Auto-Create PR"
+
+on:
+  push:
+    branches:
+      - "feature/**"
+
+# Grant only the permissions this workflow needs (principle of least privilege).
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  create-pull-request:
+    name: Open PR → main
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Derive a human-readable title from the branch name.
+      # e.g. "feature/add-login-flow" → "feat: add login flow"
+      - name: Derive PR title from branch name
+        id: title
+        run: |
+          BRANCH="${GITHUB_REF_NAME}"
+          # Strip the "feature/" prefix and convert hyphens/underscores to spaces.
+          TITLE=$(echo "${BRANCH}" | sed 's|feature/||' | tr '-_' ' ')
+          echo "title=feat: ${TITLE}" >> "$GITHUB_OUTPUT"
+
+      - name: Create pull request
+        id: create_pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Check if a PR already exists for this branch to avoid duplicates.
+          EXISTING=$(gh pr list \
+            --head "$GITHUB_REF_NAME" \
+            --base main \
+            --state open \
+            --json number \
+            --jq '.[0].number')
+
+          if [[ -n "$EXISTING" ]]; then
+            echo "PR #${EXISTING} already exists for branch ${GITHUB_REF_NAME}. Skipping creation."
+            echo "pr_number=${EXISTING}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          PR_URL=$(gh pr create \
+            --base main \
+            --head "$GITHUB_REF_NAME" \
+            --title "${{ steps.title.outputs.title }}" \
+            --body "$(cat <<'EOF'
+## Summary
+
+This pull request was created automatically by the \`01-create-pr.yml\` workflow
+as part of the **POC: GitHub Actions — Create and Approve Pull Requests**.
+
+### What this demonstrates
+- A GitHub Actions workflow can create a PR using \`GITHUB_TOKEN\` when the
+  enterprise/org/repo setting *"Allow GitHub Actions to create and approve
+  pull requests"* is enabled.
+- The PR creation itself does **not** bypass branch protection.  At least one
+  human approval is still required before this PR can be merged.
+
+### Next steps for reviewers
+1. Review the changes in this PR.
+2. The automated validation workflow (\`02-auto-approve.yml\`) will add a
+   bot approval once CI checks pass — this counts as **1 of 2** required approvals.
+3. A **human reviewer** must add the second approval.
+4. The \`human-review-gate\` status check will remain **failing** until a
+   human (non-bot) approves.
+
+> ⚠️ **Compliance:** Merging without a human approval is blocked by the
+> required status check \`human-review-gate\`.
+EOF
+)" \
+            --label "auto-created")
+
+          echo "Created PR: ${PR_URL}"
+          PR_NUMBER=$(echo "${PR_URL}" | grep -oE '[0-9]+$')
+          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Request review from code owners
+        if: steps.create_pr.outputs.pr_number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Request a review from the team responsible for this repository.
+          # Adjust the team slug to match your organization.
+          # gh pr edit "${{ steps.create_pr.outputs.pr_number }}" \
+          #   --add-reviewer "my-org/engineering-leads"
+          echo "PR #${{ steps.create_pr.outputs.pr_number }} created successfully."
+          echo "Review request step is commented out — configure reviewer team before enabling."
